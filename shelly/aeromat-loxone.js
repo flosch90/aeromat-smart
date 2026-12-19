@@ -24,6 +24,10 @@
 //               "aeromat_manual_off":0,"aeromat_manual_on":0}...
 //    aeromat_manual_off / _on = 1 in the first report after the level was
 //    changed with the button on the unit (to off / to a level 1..3).
+//    With a DHT22 on the Shelly the event also carries
+//    "aeromat_temp" (°C) and "aeromat_rh" (% rel. humidity).
+//    Loxone command recognition must start with \i, e.g.
+//    \i"aeromat_level":\i\v   or   \i"aeromat_temp":\i\v
 //    Requirement: rpc_udp.dst_addr = MINISERVER-IP:PORT on the Shelly.
 // =====================================================================
 
@@ -47,6 +51,10 @@ let CFG = {
   // 0 % = off, up to pct1 = level 1, up to pct2 = level 2, above = level 3
   pct1: 40,
   pct2: 75,
+
+  // Sensor on the Shelly (DHT22): component ids, null = no sensor
+  tempId: 100,         // temperature:100
+  humId: 100,          // humidity:100
 
   reportDelayMs: 1500, // report only once the level is stable
   heartbeatS: 60       // also send the status periodically (0 = off)
@@ -105,6 +113,12 @@ function setTarget(l) {
 
 // --- Input: detect button presses (only with useInput: true) -----------
 Shelly.addStatusHandler(function (e) {
+  // sensor values changed: report them to Loxone
+  if ((CFG.tempId !== null && e.component === "temperature:" + CFG.tempId) ||
+      (CFG.humId !== null && e.component === "humidity:" + CFG.humId)) {
+    scheduleReport();
+    return;
+  }
   if (!CFG.useInput) return;
   if (e.component !== "input:" + CFG.inputId || !e.delta || typeof e.delta.state !== "boolean") return;
   if (CFG.debug) print("Input " + CFG.inputId + ": " + (e.delta.state ? "pressed" : "released"));
@@ -123,9 +137,13 @@ Shelly.addStatusHandler(function (e) {
 });
 
 // --- Feedback via UDP (Shelly event) ------------------------------------
+function round1(x) {
+  return Math.round(x * 10) / 10;
+}
+
 function report() {
   let wasManual = manualPending;
-  Shelly.emitEvent("aeromat", {
+  let data = {
     aeromat_level: level,
     aeromat_on: level > 0 ? 1 : 0,
     aeromat_l1: level === 1 ? 1 : 0,
@@ -133,7 +151,16 @@ function report() {
     aeromat_l3: level === 3 ? 1 : 0,
     aeromat_manual_off: manualPending && level === 0 ? 1 : 0,
     aeromat_manual_on: manualPending && level > 0 ? 1 : 0
-  });
+  };
+  if (CFG.tempId !== null) {
+    let t = Shelly.getComponentStatus("temperature:" + CFG.tempId);
+    if (t && typeof t.tC === "number") data.aeromat_temp = round1(t.tC);
+  }
+  if (CFG.humId !== null) {
+    let h = Shelly.getComponentStatus("humidity:" + CFG.humId);
+    if (h && typeof h.rh === "number") data.aeromat_rh = round1(h.rh);
+  }
+  Shelly.emitEvent("aeromat", data);
   manualPending = false;
   // send a second report with the manual flags back at 0, so Loxone sees a clean pulse
   if (wasManual) Timer.set(2000, false, report);

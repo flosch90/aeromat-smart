@@ -84,17 +84,19 @@ With `useInput: true` (default) input 0 detects every press, including manual pr
 
 ## Loxone setup
 
-**Feedback:** Virtual UDP Input (sender = Shelly IP, port as above) with these commands:
+**Feedback:** Virtual UDP Input (sender = Shelly IP, port as above) with these commands. Every recognition starts with `\i`, because the value sits in the middle of the Shelly's JSON message:
 
 | Input | Command recognition | Type |
 |---|---|---|
-| AEROMAT on | `"aeromat_on":\v` | digital |
-| AEROMAT level 1–3 | `"aeromat_l1":\v` … `"aeromat_l3":\v` | digital |
-| AEROMAT level | `"aeromat_level":\v` | analog |
-| AEROMAT manual off | `"aeromat_manual_off":\v` | digital (pulse) |
-| AEROMAT manual on | `"aeromat_manual_on":\v` | digital (pulse) |
-| Humidity (DHT22) | `humidity:100\i"rh":\i\v` | analog |
-| Temperature (DHT22) | `temperature:100\i"tC":\i\v` | analog |
+| AEROMAT on | `\i"aeromat_on":\i\v` | digital |
+| AEROMAT level 1–3 | `\i"aeromat_l1":\i\v` … `\i"aeromat_l3":\i\v` | digital |
+| AEROMAT level | `\i"aeromat_level":\i\v` | analog |
+| AEROMAT manual off | `\i"aeromat_manual_off":\i\v` | digital (pulse) |
+| AEROMAT manual on | `\i"aeromat_manual_on":\i\v` | digital (pulse) |
+| Temperature (DHT22) | `\i"aeromat_temp":\i\v` | analog |
+| Humidity (DHT22) | `\i"aeromat_rh":\i\v` | analog |
+
+The script adds temperature and humidity of the DHT22 (`temperature:100`, `humidity:100`) to its own event, whenever they change and at least every 60 s. Set `tempId` / `humId` to `null` if no sensor is connected.
 
 **Control:** Virtual Output `http://SHELLY-IP`, analog output command (untick "Use as digital output"):
 `/script/1/ventilation?percent=<v>` or `/script/1/ventilation?level=<v>`
