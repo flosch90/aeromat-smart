@@ -43,6 +43,7 @@ let CFG = {
   inputId: 0,         // Shelly input that reads the button line (input:0)
 
   startLevel: 1,      // level after a power failure (the unit starts in level 1)
+  bootWindowS: 30,    // script start within this uptime = Shelly has just booted
   pulseMs: 300,       // duration of one button press
   gapMs: 700,         // pause after each press
   debounceMs: 150,    // ignore further presses within this time
@@ -61,9 +62,60 @@ let CFG = {
 };
 
 // ---------------------------------------------------------------------
-let level = CFG.startLevel;
-let target = CFG.startLevel;
-let lastOn = CFG.startLevel > 0 ? CFG.startLevel : 1;
+// --- Saved level: survives script restarts and Shelly reboots ------------
+// Stored as "0".."3"; a trailing "?" means a pulse sequence was running.
+let STORE_KEY = "level";
+let hasStorage = typeof Script !== "undefined" && typeof Script.storage !== "undefined";
+let stored = null;    // last value read or written, avoids needless flash writes
+
+function saveLevel(moving) {
+  if (!hasStorage) return;
+  // one "moving" mark per sequence is enough
+  if (moving && stored !== null && stored.length > 1) return;
+  let v = String(level) + (moving ? "?" : "");
+  if (v === stored) return;
+  try {
+    Script.storage.setItem(STORE_KEY, v);
+    stored = v;
+  } catch (e) {
+    print("Warning: could not save the level: " + e);
+  }
+}
+
+// Shelly and unit share the 24 V supply: after a power failure the unit is
+// back in startLevel, so the saved level is only valid without power loss.
+function afterPowerFailure() {
+  let sys = Shelly.getComponentStatus("sys");
+  if (!sys || typeof sys.uptime !== "number") return true;
+  if (sys.uptime > CFG.bootWindowS) return false; // only the script restarted
+  // ESP reset reasons: 3 = software, 4 = crash, 5..7 = watchdog.
+  // Anything else (1 = power-on, 9 = brownout, unknown) counts as power failure.
+  return !(sys.reset_reason >= 3 && sys.reset_reason <= 7);
+}
+
+function initialLevel() {
+  if (!hasStorage) {
+    print("Warning: no Script.storage in this firmware, level is lost on restart");
+    return CFG.startLevel;
+  }
+  try {
+    stored = Script.storage.getItem(STORE_KEY);
+  } catch (e) {
+    print("Warning: could not read the saved level: " + e);
+  }
+  if (typeof stored !== "string") stored = null;
+  if (stored === null || afterPowerFailure()) return CFG.startLevel;
+  let l = Number(stored.slice(0, 1));
+  if (stored.length < 1 || !(l >= 0 && l <= 3)) return CFG.startLevel;
+  if (stored.length > 1) {
+    print("Warning: restarted during a level change, check the level and correct it with ?sync=");
+  }
+  return l;
+}
+
+let level = initialLevel();
+let target = level;
+let lastOn = level > 0 ? level : (CFG.startLevel > 0 ? CFG.startLevel : 1);
 let busy = false;
 let pulseActive = false;
 let edgeSeen = false;
@@ -85,6 +137,7 @@ function pulse() {
   busy = true;
   pulseActive = true;
   edgeSeen = false;
+  saveLevel(true);
   Shelly.call("Switch.Set", { id: CFG.outputId, on: true, toggle_after: CFG.pulseMs / 1000 });
   Timer.set(CFG.pulseMs + CFG.gapMs, false, function () {
     pulseActive = false;
@@ -142,6 +195,7 @@ function round1(x) {
 }
 
 function report() {
+  if (!busy && level === target) saveLevel(false);
   let wasManual = manualPending;
   let data = {
     aeromat_level: level,
