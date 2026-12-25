@@ -63,23 +63,22 @@ let CFG = {
 
 // ---------------------------------------------------------------------
 // --- Saved level: survives script restarts and Shelly reboots ------------
+// Kept in the Shelly's KVS (works on older firmware without Script.storage).
 // Stored as "0".."3"; a trailing "?" means a pulse sequence was running.
-let STORE_KEY = "level";
-let hasStorage = typeof Script !== "undefined" && typeof Script.storage !== "undefined";
+let STORE_KEY = "aeromat_level";
 let stored = null;    // last value read or written, avoids needless flash writes
 
 function saveLevel(moving) {
-  if (!hasStorage) return;
   // one "moving" mark per sequence is enough
   if (moving && stored !== null && stored.length > 1) return;
   let v = String(level) + (moving ? "?" : "");
   if (v === stored) return;
-  try {
-    Script.storage.setItem(STORE_KEY, v);
-    stored = v;
-  } catch (e) {
-    print("Warning: could not save the level: " + e);
-  }
+  stored = v;
+  Shelly.call("KVS.Set", { key: STORE_KEY, value: v }, function (res, code, msg) {
+    if (code === 0) return;
+    stored = null;    // try again with the next report
+    print("Warning: could not save the level: " + msg);
+  });
 }
 
 // Shelly and unit share the 24 V supply: after a power failure the unit is
@@ -93,29 +92,22 @@ function afterPowerFailure() {
   return !(sys.reset_reason >= 3 && sys.reset_reason <= 7);
 }
 
-function initialLevel() {
-  if (!hasStorage) {
-    print("Warning: no Script.storage in this firmware, level is lost on restart");
-    return CFG.startLevel;
-  }
-  try {
-    stored = Script.storage.getItem(STORE_KEY);
-  } catch (e) {
-    print("Warning: could not read the saved level: " + e);
-  }
-  if (typeof stored !== "string") stored = null;
-  if (stored === null || afterPowerFailure()) return CFG.startLevel;
-  let l = Number(stored.slice(0, 1));
-  if (stored.length < 1 || !(l >= 0 && l <= 3)) return CFG.startLevel;
-  if (stored.length > 1) {
+// Level to start with, given the saved value (null = nothing saved)
+function initialLevel(saved) {
+  if (typeof saved !== "string" || saved.length < 1) return CFG.startLevel;
+  if (afterPowerFailure()) return CFG.startLevel;
+  let l = Number(saved.slice(0, 1));
+  if (!(l >= 0 && l <= 3)) return CFG.startLevel;
+  if (saved.length > 1) {
     print("Warning: restarted during a level change, check the level and correct it with ?sync=");
   }
   return l;
 }
 
-let level = initialLevel();
+let level = CFG.startLevel;
 let target = level;
-let lastOn = level > 0 ? level : (CFG.startLevel > 0 ? CFG.startLevel : 1);
+let lastOn = level > 0 ? level : 1;
+let ready = false;    // true once the saved level has been loaded
 let busy = false;
 let pulseActive = false;
 let edgeSeen = false;
@@ -166,6 +158,7 @@ function setTarget(l) {
 
 // --- Input: detect button presses (only with useInput: true) -----------
 Shelly.addStatusHandler(function (e) {
+  if (!ready) return;
   // sensor values changed: report them to Loxone
   if ((CFG.tempId !== null && e.component === "temperature:" + CFG.tempId) ||
       (CFG.humId !== null && e.component === "humidity:" + CFG.humId)) {
@@ -230,7 +223,7 @@ function scheduleReport() {
 
 if (CFG.heartbeatS > 0) {
   Timer.set(CFG.heartbeatS * 1000, true, function () {
-    if (!busy) report();
+    if (ready && !busy) report();
   });
 }
 
@@ -252,6 +245,11 @@ function parseQuery(q) {
 }
 
 HTTPServer.registerEndpoint("ventilation", function (req, res) {
+  if (!ready) {       // only for a moment at script start
+    res.code = 503;
+    res.send();
+    return;
+  }
   let q = parseQuery(req.query);
   let ok = true;
   if (q.level !== undefined) ok = setTarget(Math.round(toNum(q.level)));
@@ -284,5 +282,13 @@ HTTPServer.registerEndpoint("ventilation", function (req, res) {
 
 // --- Start ----------------------------------------------------------------
 Shelly.call("Switch.Set", { id: CFG.outputId, on: false });
-scheduleReport();
-print("AEROMAT script started, level " + level + ", input " + (CFG.useInput ? "enabled" : "disabled"));
+Shelly.call("KVS.Get", { key: STORE_KEY }, function (res, code, msg) {
+  if (code === 0 && res && typeof res.value === "string") stored = res.value;
+  else print("No saved level (" + msg + "), using level " + CFG.startLevel);
+  level = initialLevel(stored);
+  target = level;
+  if (level > 0) lastOn = level;
+  ready = true;
+  scheduleReport();
+  print("AEROMAT script started, level " + level + ", input " + (CFG.useInput ? "enabled" : "disabled"));
+});
